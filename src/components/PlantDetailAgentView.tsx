@@ -28,6 +28,7 @@ import {
   formatRelativeArabicDate,
   getDaysUntilNextWatering,
 } from '../utils/careEngine';
+import { compressImageDataUrl, safeParseApiResponse } from '../utils/imageUtils';
 import { PlantVisual } from './PlantVisual';
 
 interface PlantDetailAgentViewProps {
@@ -141,9 +142,10 @@ export function PlantDetailAgentView({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        setAttachedPhoto(reader.result);
+        const { base64 } = await compressImageDataUrl(reader.result);
+        setAttachedPhoto(base64);
       }
     };
     reader.readAsDataURL(file);
@@ -182,6 +184,10 @@ export function PlantDetailAgentView({
     setSuggestedUpdate(null);
 
     try {
+      const compressedPayload = photoPayload
+        ? await compressImageDataUrl(photoPayload)
+        : null;
+
       const res = await fetch('/api/plants/agent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -215,15 +221,22 @@ export function PlantDetailAgentView({
           },
           history: plant.agentMessages.map((m) => ({ role: m.role, text: m.text })),
           userMessage: userMsgText,
-          imageBase64: photoPayload || undefined,
-          mimeType: photoPayload ? 'image/jpeg' : undefined,
+          imageBase64: compressedPayload?.base64,
+          mimeType: compressedPayload?.mimeType,
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Agent request failed.');
-      }
+      const data = await safeParseApiResponse<{
+        replyAr?: string;
+        suggestedHealthStatus?: string;
+        suggestedWateringDays?: number;
+        suggestedActionTitleAr?: string;
+      }>(
+        res,
+        lang === 'en'
+          ? 'Could not reach the plant AI agent. Please try again.'
+          : 'تعذر الاتصال بالوكيل الذكي الآن. يرجى المحاولة مجدداً.'
+      );
 
       const assistantMessage = {
         id: `a-${Date.now()}`,

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { getUiText } from '../i18n/translations';
 import type { AppLanguage, DiagnosisReport, UserPlant, WeatherData } from '../types/plant';
+import { compressImageDataUrl, safeParseApiResponse } from '../utils/imageUtils';
 
 interface ScannerViewProps {
   lang: AppLanguage;
@@ -39,28 +40,6 @@ const SYMPTOM_CHIPS_EN = [
   'Crispy leaf tips',
 ];
 
-function compressImageDataUrl(dataUrl: string, maxDim = 1024): Promise<{ base64: string; mimeType: string }> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.width * ratio);
-      canvas.height = Math.round(img.height * ratio);
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const compressed = canvas.toDataURL('image/jpeg', 0.85);
-        resolve({ base64: compressed, mimeType: 'image/jpeg' });
-      } else {
-        resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
-      }
-    };
-    img.onerror = () => resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
-    img.src = dataUrl;
-  });
-}
-
 export function ScannerView({ lang, weather, onSaveDiagnosedPlant }: ScannerViewProps) {
   const t = getUiText(lang);
   const chips = lang === 'en' ? SYMPTOM_CHIPS_EN : SYMPTOM_CHIPS_AR;
@@ -68,6 +47,7 @@ export function ScannerView({ lang, weather, onSaveDiagnosedPlant }: ScannerView
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCamInputRef = useRef<HTMLInputElement | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -95,6 +75,10 @@ export function ScannerView({ lang, weather, onSaveDiagnosedPlant }: ScannerView
   const startCamera = async (mode: 'environment' | 'user' = facingMode) => {
     setCameraError(null);
     setErrorMsg(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      nativeCamInputRef.current?.click();
+      return;
+    }
     try {
       stopCamera();
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -106,13 +90,14 @@ export function ScannerView({ lang, weather, onSaveDiagnosedPlant }: ScannerView
       setTimeout(() => {
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
         }
-      }, 50);
+      }, 60);
     } catch {
       setCameraError(
         lang === 'en'
-          ? 'Could not access the camera. Please upload a photo from your device or grant camera permission.'
-          : 'تعذر الوصول إلى الكاميرا. يمكنك رفع صورة من الجهاز أو التأكد من إذن الكاميرا.'
+          ? 'Live camera preview is blocked here. Tap "Capture via Device Camera" or "Upload Photo".'
+          : 'تعذر فتح معاينة الكاميرا المباشرة هنا؛ يمكنك التصوير مباشرة بكاميرا الهاتف أو رفع صورة من المعرض.'
       );
       setCameraActive(false);
     }
@@ -128,16 +113,24 @@ export function ScannerView({ lang, weather, onSaveDiagnosedPlant }: ScannerView
 
   const handleCaptureFrame = () => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
+      setCameraError(
+        lang === 'en'
+          ? 'Camera feed is still loading. Wait a moment and tap Capture again.'
+          : 'جاري تهيئة الكاميرا، انتظر لحظة ثم اضغط التقاط مرة أخرى.'
+      );
+      return;
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 960;
-    canvas.height = video.videoHeight || 720;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
     setCapturedImageUrl(dataUrl);
     setReport(null);
+    setErrorMsg(null);
     setSavedNotice(false);
     stopCamera();
   };
@@ -195,10 +188,12 @@ export function ScannerView({ lang, weather, onSaveDiagnosedPlant }: ScannerView
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Diagnosis request failed.');
-      }
+      const data = await safeParseApiResponse<{ diagnosis: DiagnosisReport }>(
+        res,
+        lang === 'en'
+          ? 'Could not complete plant analysis. Please try again with a clearer photo.'
+          : 'تعذر إتمام تحليل النبتة. يرجى المحاولة مجدداً بصورة أوضح.'
+      );
       setReport(data.diagnosis);
     } catch (err) {
       setErrorMsg(
@@ -332,9 +327,18 @@ export function ScannerView({ lang, weather, onSaveDiagnosedPlant }: ScannerView
             </div>
 
             {cameraError && (
-              <div className="rounded-xl bg-[#FEF3C7] dark:bg-[#3A2B12] border border-[#F59E0B]/30 px-4 py-3 text-xs text-[#92400E] dark:text-[#FDE68A] flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{cameraError}</span>
+              <div className="rounded-xl bg-[#FEF3C7] dark:bg-[#3A2B12] border border-[#F59E0B]/30 px-4 py-3 text-xs text-[#92400E] dark:text-[#FDE68A] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{cameraError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => nativeCamInputRef.current?.click()}
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#1B5E3F] text-white text-xs font-semibold whitespace-nowrap shrink-0 self-end sm:self-center"
+                >
+                  {lang === 'en' ? 'Device Camera' : 'كاميرا الجهاز'}
+                </button>
               </div>
             )}
 
@@ -360,6 +364,14 @@ export function ScannerView({ lang, weather, onSaveDiagnosedPlant }: ScannerView
                 ref={fileInputRef}
                 type="file"
                 accept="image/*"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <input
+                ref={nativeCamInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
                 onChange={handleFileChange}
                 className="hidden"
               />
