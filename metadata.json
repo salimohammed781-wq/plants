@@ -1,0 +1,6 @@
+{
+  "name": "نبتتي",
+  "description": "مرجعك الذكي للعناية بالنباتات المنزلية ومتابعة مواعيد الري واحتياجات الشمس بدقة وتشخيص مشكلات النباتات بالذكاء الاصطناعي.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
